@@ -59,8 +59,8 @@ except ImportError:
 
 # 默认基础路径解析
 SCRIPT_DIR = next((p for p in Path(__file__).resolve().parents if p.name == "tools"), Path(__file__).resolve().parents[1])
-DEFAULT_INPUT_DIR = SCRIPT_DIR / "data" / "NP_BZ-data"
-DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "data" / "NP_BZ_coco"
+DEFAULT_INPUT_DIR = SCRIPT_DIR / "datasets" / "AD60"
+DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "datasets" / "AD60_Inseg"
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 BACKGROUND_GROUP_KEY = "__background__"
 

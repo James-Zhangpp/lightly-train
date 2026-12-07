@@ -24,7 +24,7 @@ _LABEL_STEM_KEYWORDS = (
     'mask', 'label', 'labels', 'ann', 'anno', 'seg', 'gt', 'semantic',
 )
 #  file 顶部常量，改这里即可
-DEFAULT_INPUT_DIR = Path(r"C:\Users\ASUS\Desktop\NP-LOCAL\分类文件夹\6-有镍片没焊接过且能找到左右两条镍片边缘-OK")
+DEFAULT_INPUT_DIR = Path(r"C:\Users\Panda.Zh\Desktop\新建文件夹 (2)")
 
 
 def looks_like_label_file(filename: str) -> bool:
@@ -106,8 +106,8 @@ def main() -> None:
         type=Path,
         default=DEFAULT_INPUT_DIR,
         help='...')
-    p.add_argument('--x', type=int, default=900, help='Crop left')
-    p.add_argument('--y', type=int, default=700, help='Crop top')
+    p.add_argument('--x', type=int, default=600, help='Crop left')
+    p.add_argument('--y', type=int, default=500, help='Crop top')
     p.add_argument('--w', type=int, default=1024, help='Crop width')
     p.add_argument('--h', type=int, default=1024, help='Crop height')
     p.add_argument('--out-w', type=int, default=512, help='Output width')

@@ -53,8 +53,8 @@ import lightly_train
 # ---------------------------------------------------------------------------
 # 默认常量配置（针对 RTX 5070 12GB 与小样本工业 OK/NG 实例分割优化）
 # ---------------------------------------------------------------------------
-DEFAULT_DATASET_ROOT = TOOLS_DIR / "data" / "NP_BZ_coco"
-DEFAULT_OUT_DIR = PROJECT_ROOT / "out" / "NP_BZ_vitb16_v2"
+DEFAULT_DATASET_ROOT = TOOLS_DIR / "datasets" / "AD60_Inseg"
+DEFAULT_OUT_DIR = PROJECT_ROOT / "out" / "AD60_Inseg_vitb16_v2"
 
 IMAGE_SIZE = (512, 512)
 # 12GB 显存全量微调 ViT-B (512x512, bf16) 推荐单步 batch_size=2，配合梯度累积保证更新平稳
