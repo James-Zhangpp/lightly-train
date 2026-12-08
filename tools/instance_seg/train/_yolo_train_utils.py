@@ -176,12 +176,12 @@ def resolve_dataset_and_schedule(
     warmup_end = max(warmup_start + 10, int(total_steps * r_end))
     lr_warmup_steps = (warmup_start, warmup_end)
 
-    # 4. 计算验证与保存间隔（优先对齐 1~2 个 Epoch，限制在 [40, 200]）
+    # 4. 计算验证与保存间隔（优先对齐 1~2 个 Epoch，限制在 [100, 300] 避免小样本频繁验证/存盘）
     if custom_val_interval is not None and custom_val_interval > 0:
         val_every_steps = custom_val_interval
     else:
-        val_steps = steps_per_epoch if steps_per_epoch >= 40 else steps_per_epoch * 2
-        val_every_steps = max(40, min(val_steps, 200))
+        val_steps = steps_per_epoch if steps_per_epoch >= 100 else steps_per_epoch * 2
+        val_every_steps = max(100, min(val_steps, 300))
 
     data_cfg: Dict[str, Any] = {
         "format": "yolo",
@@ -208,6 +208,16 @@ def resolve_dataset_and_schedule(
         "active_classes": active_classes,
         "ignore_classes": ignore_set,
     }
+
+
+def build_loader_args(num_workers: int) -> Dict[str, Any]:
+    """构建 DataLoader 加速参数（不开启 persistent_workers，避免 lightly_train 保存 ckpt 时无法 pickle）。"""
+    if num_workers > 0:
+        return {
+            "pin_memory": True,
+            "prefetch_factor": 2,
+        }
+    return {"pin_memory": True}
 
 
 def add_common_yolo_args(parser: argparse.ArgumentParser, default_dataset: Path) -> None:

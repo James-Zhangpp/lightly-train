@@ -27,6 +27,7 @@ from _yolo_train_utils import (
     PROJECT_ROOT,
     TOOLS_DIR,
     add_common_yolo_args,
+    build_loader_args,
     resolve_dataset_and_schedule,
 )
 import lightly_train
@@ -186,6 +187,7 @@ def main() -> None:
             "use_ema_model": use_ema,
         },
         transform_args=transform_args,
+        loader_args=build_loader_args(args.num_workers),
         logger_args={"val_every_num_steps": val_every_steps},
         metric_args={"classwise": True},
         save_checkpoint_args={

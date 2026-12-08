@@ -27,6 +27,7 @@ from _yolo_train_utils import (
     PROJECT_ROOT,
     TOOLS_DIR,
     add_common_yolo_args,
+    build_loader_args,
     resolve_dataset_and_schedule,
 )
 import lightly_train
@@ -65,8 +66,8 @@ EOMT_PRESETS: Dict[str, Dict[str, Any]] = {
     "vitb16": {
         "model": "dinov3/vitb16-eomt-inst-coco",
         "size": 512,
-        "batch_size": 2,
-        "grad_accum": 4,
+        "batch_size": 4,
+        "grad_accum": 2,
         "epochs": 50,
         "lr_full": 8e-5,
         "lr_frozen": 2e-4,
@@ -231,6 +232,7 @@ def main() -> None:
             "loss_no_object_coefficient": loss_no_object,
         },
         transform_args=transform_args,
+        loader_args=build_loader_args(args.num_workers),
         logger_args={"val_every_num_steps": val_every_steps},
         metric_args={"classwise": True},
         save_checkpoint_args={
