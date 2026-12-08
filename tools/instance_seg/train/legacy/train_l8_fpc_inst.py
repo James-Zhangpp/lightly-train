@@ -1,25 +1,23 @@
-"""L8 FPC 实例分割训练脚本 v2（DINOv3-ViT-B/16 + EoMT-Inst，适配 RTX 5070 12GB）。
+"""L8 FPC 实例分割训练脚本（DINOv3 + EoMT-Inst）。
 
-相比 v1 (train_l8_fpc_inst_vitb.py) 的核心优化：
-  1. 修复 backbone_freeze 硬编码问题，默认开启全量微调（解冻骨干网络提取工业纹理特征）；
-     若显式传入 --freeze-backbone 且未指定 --lr，自动将学习率提升至 2e-4 保证 Head 收敛；
-  2. 适配 RTX 5070 12GB 显存：默认 batch_size=2 + gradient_accumulation_steps=4（等效批量 8），
-     兼顾 12GB 显存安全线与平稳的梯度更新；
-  3. 针对单图 1~3 个目标的工业场景，将 num_queries 从 50 降为 15，减少冗余低分重叠框；
-  4. 提高小样本兜底步数至 1500 步、收窄 Warmup 占比（5%~12%），避免前期低学习率空转；
-  5. 平衡损失权重（loss_dice_coefficient=5.0, loss_class_coefficient=4.0, loss_no_object_coefficient=0.2），
-     在保持边缘贴合的同时增强对冗余重复 query 的抑制；
-  6. 输出目录独立至 out/NP_data_vitb16_v2，避免误加载旧的未收敛权重。
+功能特性：
+  1. 样本量自适应调度：自动读取 train/_annotations.coco.json 的样本数量，智能推算
+     - 每轮步数（StepsPerEpoch）
+     - 总训练步数（STEPS = max(800, StepsPerEpoch * target_epochs)）
+     - 学习率预热区间（LR_WARMUP，前 10%~20% 步数）
+     - 验证与 Checkpoint 保存间隔（VAL_EVERY_NUM_STEPS，自适应对齐 1~2 个整轮 Epoch 周期）
+  2. 类别自适应提取：自动解析 COCO categories 映射；
+  3. 参数可配置：支持 CLI 传入 --epochs, --batch-size, --steps, --dry-run 进行覆盖或演练。
 
 用法：
-  # 演练检查超参数与步数推算（推荐先跑一次）
-  python tools/train_l8_fpc_inst_vitb_v2.py --dry-run
+  # 自动推算并启动训练（默认 25 个 Epoch）
+  python tools/train_l8_fpc_inst.py
 
-  # 启动全新训练（RTX 5070 12GB 默认全量微调）
-  python tools/train_l8_fpc_inst_vitb_v2.py
+  # 演练查看推算出的超参数（不启动 GPU 训练）
+  python tools/train_l8_fpc_inst.py --dry-run
 
-  # 若需极省显存模式，可开启骨干冻结（脚本会自动使用 2e-4 学习率）
-  python tools/train_l8_fpc_inst_vitb_v2.py --freeze-backbone
+  # 自定义目标 Epoch 或批大小
+  python tools/train_l8_fpc_inst.py --epochs 30 --batch-size 8
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ import math
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 # 保证 Windows 命令行控制台输出 utf-8 编码兼容
 if hasattr(sys.stdout, "reconfigure"):
@@ -39,7 +37,7 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-# 关闭 oneDNN 浮点警告与降低 TF 日志等级
+# 关闭 oneDNN 浮点警告与降低 TF 日志等级（若环境中安装了 TensorFlow 依赖）
 os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
@@ -51,21 +49,14 @@ if str(PROJECT_ROOT / "src") not in sys.path:
 import lightly_train
 
 # ---------------------------------------------------------------------------
-# 默认常量配置（针对 RTX 5070 12GB 与小样本工业 OK/NG 实例分割优化）
+# 默认常量配置
 # ---------------------------------------------------------------------------
-DEFAULT_DATASET_ROOT = TOOLS_DIR / "datasets" / "AD60_Inseg"
-DEFAULT_OUT_DIR = PROJECT_ROOT / "out" / "AD60_Inseg_vitb16_v2"
+DEFAULT_DATASET_ROOT = TOOLS_DIR / "DataSet" / "AD60_L15_coco"
+DEFAULT_OUT_DIR = PROJECT_ROOT / "out" / "AD60_L15_InSeg"
 
 IMAGE_SIZE = (512, 512)
-# 12GB 显存全量微调 ViT-B (512x512, bf16) 推荐单步 batch_size=2，配合梯度累积保证更新平稳
-DEFAULT_BATCH_SIZE = 2
-DEFAULT_GRAD_ACCUM = 4
-DEFAULT_EPOCHS = 50
-# 全量微调基础学习率（对应等效 batch_size=8）；冻结骨干时默认回退至 2e-4
-DEFAULT_LR_FULL = 8e-5
-DEFAULT_LR_FROZEN = 2e-4
-DEFAULT_WEIGHT_DECAY = 0.05
-DEFAULT_NUM_QUERIES = 15
+DEFAULT_BATCH_SIZE = 6
+DEFAULT_EPOCHS = 25
 
 
 def inspect_dataset_and_calculate_schedule(
@@ -76,7 +67,18 @@ def inspect_dataset_and_calculate_schedule(
     custom_steps: int | None = None,
     custom_val_interval: int | None = None,
 ) -> Dict[str, Any]:
-    """读取训练集 COCO 标注并自适应推算训练步数与预热周期。"""
+    """读取训练集 COCO 标注并根据样本量自适应计算训练周期、步数与验证频次。
+
+    返回:
+        字典包含:
+            - num_train_images: int
+            - steps_per_epoch: int
+            - total_steps: int
+            - actual_epochs: float
+            - lr_warmup_steps: Tuple[int, int]
+            - val_every_steps: int
+            - class_names: Dict[int, str]
+    """
     if not train_json_path.is_file():
         raise FileNotFoundError(f"找不到训练集标注文件: {train_json_path}")
 
@@ -88,40 +90,46 @@ def inspect_dataset_and_calculate_schedule(
     if num_train_images == 0:
         raise ValueError(f"训练集中未检测到任何有效图像记录: {train_json_path}")
 
+    # 自动解析类别列表
     categories = coco_data.get("categories", [])
     if categories:
         class_names = {cat["id"]: cat["name"] for cat in categories}
     else:
         class_names = {1: "FPC"}
 
-    # 1. 计算单轮步数（按实际 dataloader batch_size 计算）
+    # 1. 计算单个 Epoch 步数
     steps_per_epoch = max(1, math.ceil(num_train_images / batch_size))
 
-    # 2. 计算总步数 STEPS，确保小样本下也有充足步数让二分图匹配收敛
+    # 2. 计算总步数 STEPS
     if custom_steps is not None and custom_steps > 0:
         total_steps = custom_steps
+        actual_epochs = round(total_steps / steps_per_epoch, 2)
     else:
         raw_steps = steps_per_epoch * target_epochs
         if fine_tune:
-            total_steps = max(800, int(raw_steps * 0.6))
+            total_steps = max(600, int(raw_steps * 0.8))
         else:
-            total_steps = max(1500, int(raw_steps))
-    actual_epochs = round(total_steps / steps_per_epoch, 2)
+            total_steps = max(800, int(raw_steps))
+        actual_epochs = round(total_steps / steps_per_epoch, 2)
 
-    # 3. 收窄 Warmup 占比（5%~12%），避免前期长时间低学习率空转
+    # 3. 计算学习率预热 LR_WARMUP
     if fine_tune:
-        warmup_start = max(20, int(total_steps * 0.04))
-        warmup_end = max(60, int(total_steps * 0.10))
+        warmup_start = max(20, int(total_steps * 0.05))
+        warmup_end = max(50, int(total_steps * 0.10))
     else:
-        warmup_start = max(40, int(total_steps * 0.05))
-        warmup_end = max(100, int(total_steps * 0.12))
+        warmup_start = max(50, int(total_steps * 0.10))
+        warmup_end = max(100, int(total_steps * 0.20))
     lr_warmup_steps = (warmup_start, warmup_end)
 
-    # 4. 验证与保存间隔
+    # 4. 计算验证与保存间隔 VAL_EVERY_NUM_STEPS（优先对齐整轮 Epoch 周期）
     if custom_val_interval is not None and custom_val_interval > 0:
         val_every_steps = custom_val_interval
     else:
-        val_steps = steps_per_epoch if steps_per_epoch >= 50 else steps_per_epoch * 2
+        if steps_per_epoch >= 40:
+            val_steps = steps_per_epoch  # 数据量适中/偏大时，每 1 个 Epoch 验证一次
+        else:
+            val_steps = steps_per_epoch * 2  # 小样本（<80步/轮）时，每 2 个 Epoch 验证一次
+        # 限制在合理区间 [50, 200]
         val_every_steps = max(50, min(val_steps, 200))
 
     return {
@@ -154,19 +162,19 @@ def validate_dataset_exists(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Train DINOv3 ViT-Base + EoMT Instance Segmentation v2 (RTX 5070 12GB Optimized)."
+        description="Train DINOv3 + EoMT Instance Segmentation with Adaptive Schedule."
     )
     parser.add_argument(
         "--dataset",
         type=Path,
         default=DEFAULT_DATASET_ROOT,
-        help="Path to single dataset root folder",
+        help="Path to single dataset root folder (legacy)",
     )
     parser.add_argument(
         "--datasets",
         nargs="+",
         default=None,
-        help="Path(s) to multiple COCO dataset root folders or glob pattern for collection training",
+        help="Path(s) to multiple COCO dataset root folders or glob pattern (e.g. tools/DataSet/FPC_Line*) for collection training",
     )
     parser.add_argument(
         "--collection-name",
@@ -178,31 +186,19 @@ def main() -> None:
         "--out",
         type=Path,
         default=DEFAULT_OUT_DIR,
-        help=f"Path to output artifacts folder (default: {DEFAULT_OUT_DIR.name})",
+        help="Path to output experimental artifacts folder",
     )
     parser.add_argument(
         "--batch-size",
         type=int,
         default=DEFAULT_BATCH_SIZE,
-        help=f"Per-step training batch size (default: {DEFAULT_BATCH_SIZE} for 12GB GPU)",
-    )
-    parser.add_argument(
-        "--grad-accum",
-        type=int,
-        default=DEFAULT_GRAD_ACCUM,
-        help=f"Gradient accumulation steps (default: {DEFAULT_GRAD_ACCUM})",
-    )
-    parser.add_argument(
-        "--lr",
-        type=float,
-        default=None,
-        help="Base learning rate (auto-selected based on --freeze-backbone if omitted)",
+        help="Training batch size (default: 6)",
     )
     parser.add_argument(
         "--epochs",
         type=int,
         default=DEFAULT_EPOCHS,
-        help=f"Target number of epochs for adaptive step calculation (default: {DEFAULT_EPOCHS})",
+        help="Target number of epochs for adaptive step calculation (default: 25)",
     )
     parser.add_argument(
         "--steps",
@@ -217,15 +213,9 @@ def main() -> None:
         help="Manual override for evaluation step interval (optional)",
     )
     parser.add_argument(
-        "--num-queries",
-        type=int,
-        default=DEFAULT_NUM_QUERIES,
-        help=f"Number of object queries in EoMT head (default: {DEFAULT_NUM_QUERIES})",
-    )
-    parser.add_argument(
         "--freeze-backbone",
         action="store_true",
-        help="Freeze DINOv3 ViT-B backbone and only train mask/class head",
+        help="Freeze DINOv3 backbone and only train mask/detection head (default: False for end-to-end edge refinement)",
     )
     parser.add_argument(
         "--dry-run",
@@ -235,17 +225,9 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if args.batch_size <= 0:
-        raise ValueError(f"--batch-size 必须大于 0，当前为: {args.batch_size}")
-    if args.grad_accum <= 0:
-        raise ValueError(f"--grad-accum 必须大于 0，当前为: {args.grad_accum}")
-    if args.num_queries <= 0:
-        raise ValueError(f"--num-queries 必须大于 0，当前为: {args.num_queries}")
-
     # 处理多数据集集合与单数据集兼容
     if args.datasets:
         from merge_coco_collection import merge_coco_datasets
-
         dataset_root = merge_coco_datasets(
             datasets=args.datasets,
             collection_name=args.collection_name,
@@ -265,6 +247,7 @@ def main() -> None:
     exported_best = out_dir / "exported_models" / "exported_best.pt"
     fine_tune_from_best = exported_best.is_file()
 
+    # 动态推算超参数
     sched = inspect_dataset_and_calculate_schedule(
         train_json_path=train_json,
         batch_size=args.batch_size,
@@ -279,30 +262,21 @@ def main() -> None:
     val_every_steps = sched["val_every_steps"]
     class_names = sched["class_names"]
 
-    # 根据是否冻结骨干网络自动匹配默认学习率，避免冻结后 lr 过小不收敛
-    base_lr = args.lr if args.lr is not None else (
-        DEFAULT_LR_FROZEN if args.freeze_backbone else DEFAULT_LR_FULL
-    )
-    effective_lr = base_lr if not fine_tune_from_best else base_lr * 0.5
-    effective_batch = args.batch_size * args.grad_accum
-
     print("=" * 70)
-    print("【DINOv3 ViT-Base v2 工业视觉训练调度 (RTX 5070 12GB 优化版)】")
+    print("【工业视觉自适应训练调度参数 (Adaptive Training Schedule)】")
     print("=" * 70)
-    print("  - 模型架构: dinov3/vitb16-eomt-inst-coco (ViT-Base, 768维)")
     print(f"  - 数据集路径: {dataset_root}")
     print(f"  - 训练集样本数: {sched['num_train_images']} 张")
-    print(f"  - 批大小 (Batch Size): {args.batch_size} × 梯度累积 {args.grad_accum} = 等效 {effective_batch}")
-    print(f"  - 学习率 (Base LR): {effective_lr} (预热步数: {lr_warmup[0]} ~ {lr_warmup[1]})")
+    print(f"  - 批大小 (Batch Size): {args.batch_size}")
     print(f"  - 单轮步数 (Steps Per Epoch): {sched['steps_per_epoch']} 步/轮")
     print(f"  - 目标轮数 (Actual Epochs): {sched['actual_epochs']} 轮")
-    print(f"  - 总训练步数 (STEPS): {steps} 步")
-    print(f"  - 验证与保存间隔 (VAL_EVERY): 每 {val_every_steps} 步评估一次")
-    print(f"  - Query 数量 (num_queries): {args.num_queries}")
+    print(f"  - 自适应总训练步数 (STEPS): {steps} 步")
+    print(f"  - 自适应学习率预热 (LR_WARMUP): {lr_warmup[0]} ~ {lr_warmup[1]} 步")
+    print(f"  - 自适应验证与保存间隔 (VAL_EVERY): 每 {val_every_steps} 步评估一次")
     print(f"  - 类别映射 (Class Names): {class_names}")
-    print(f"  - Backbone 状态: {'冻结 (Freeze)' if args.freeze_backbone else '全量微调 (End-to-End)'}")
-    print(f"  - 微调状态: {'从已导出的 best 继续微调' if fine_tune_from_best else '全新训练 (独立输出目录)'}")
-    print("  - 损失权重: Dice = 5.0, Class = 4.0, No-Object = 0.2 (强化重复 query 抑制)")
+    print(f"  - Backbone 状态: {'冻结 (Freeze)' if args.freeze_backbone else '全量微调 (End-to-End 精准边缘拟合)'}")
+    print(f"  - 微调状态: {'从已导出的 best 继续微调' if fine_tune_from_best else '全新训练'}")
+    print(f"  - 边界损失权重 (Dice Loss): 8.0 (强化真实边缘贴合度，抑制溢出)")
     print(f"  - 产物输出路径: {out_dir}")
     print("=" * 70)
 
@@ -310,11 +284,11 @@ def main() -> None:
         print("\n[OK] 演练完成 (--dry-run 开启，不启动真实 GPU 训练)。")
         return
 
-    print("\n>>> 开始调用 lightly_train 启动 ViT-Base v2 实例分割模型训练...")
+    print("\n>>> 开始调用 lightly_train 启动实例分割模型训练...")
 
     lightly_train.train_instance_segmentation(
         out=out_dir,
-        model="dinov3/vitb16-eomt-inst-coco",
+        model="dinov3/vits16-eomt-inst-coco",
         data={
             "format": "coco",
             "train": {
@@ -329,8 +303,7 @@ def main() -> None:
         },
         steps=steps,
         batch_size=args.batch_size,
-        gradient_accumulation_steps=args.grad_accum,
-        num_workers=4,
+        num_workers=6,
         devices="auto",
         accelerator="auto",
         strategy="auto",
@@ -342,14 +315,14 @@ def main() -> None:
         resume_interrupted=False,
         checkpoint=exported_best if fine_tune_from_best else None,
         model_args={
-            "lr": effective_lr,
-            "weight_decay": DEFAULT_WEIGHT_DECAY,
+            "lr": 1e-4 if not fine_tune_from_best else 5e-5,
+            "weight_decay": 0.05,
             "lr_warmup_steps": lr_warmup,
-            "num_queries": args.num_queries,
+            "num_queries": 50,
             "backbone_freeze": args.freeze_backbone,
-            "loss_dice_coefficient": 5.0,
-            "loss_class_coefficient": 4.0,
-            "loss_no_object_coefficient": 0.2,
+            "loss_class_coefficient": 2.0,
+            "loss_mask_coefficient": 5.0,
+            "loss_dice_coefficient": 8.0,
         },
         transform_args={
             "image_size": IMAGE_SIZE,
@@ -357,6 +330,8 @@ def main() -> None:
                 "horizontal_prob": 0.5,
                 "vertical_prob": 0.5,
             },
+            "random_rotate_90": {"prob": 0.5},
+            "random_rotate": {"prob": 0.5, "degrees": 15.0},
             "color_jitter": {
                 "brightness": 0.2,
                 "contrast": 0.2,
@@ -384,12 +359,13 @@ def main() -> None:
         },
     )
 
-    print("\n=== 训练完成 ===")
+    print(f"\n=== 训练完成 ===")
     print(f"最优导出模型: {exported_best}")
-    print("提示：可使用以下命令导出为 ONNX 模型:")
+    print(f"提示：可使用以下命令导出为工业标准内嵌预处理 ONNX 模型:")
     print(f"  python tools/toOnnx_l8_fpc_inst.py --checkpoint {exported_best}")
+    print(f"导出后可直接使用以下命令进行推理验证:")
+    print(f"  python tools/infer_l8_fpc_inst.py")
 
 
 if __name__ == "__main__":
     main()
-
