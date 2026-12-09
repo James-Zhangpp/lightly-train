@@ -24,7 +24,7 @@ _LABEL_STEM_KEYWORDS = (
     'mask', 'label', 'labels', 'ann', 'anno', 'seg', 'gt', 'semantic',
 )
 #  file 顶部常量，改这里即可
-DEFAULT_INPUT_DIR = Path(r"C:\Users\ASUS\Desktop\Line14\AD60\新建文件夹 (2)")
+DEFAULT_INPUT_DIR = Path(r"C:\Users\ASUS\Desktop\Line6\原图L6")
 
 
 def looks_like_label_file(filename: str) -> bool:

@@ -32,7 +32,7 @@ from _yolo_train_utils import (
 )
 import lightly_train
 
-DEFAULT_DATASET_ROOT = TOOLS_DIR / "datasets" / "L14_AD60_yolo"
+DEFAULT_DATASET_ROOT = TOOLS_DIR / "datasets" / "L6_M10_yolo_square"
 
 EOMT_PRESETS: Dict[str, Dict[str, Any]] = {
     "vitt16": {

@@ -43,11 +43,15 @@ if hasattr(sys.stdout, "reconfigure"):
 
 import cv2
 import numpy as np
+import yaml
+from PIL import Image
 
 try:
     from tqdm import tqdm
 except ImportError:
     tqdm = None
+
+IMG_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 
 
 # ===========================================================================
@@ -61,7 +65,7 @@ PROJECT_ROOT = next((p for p in Path(__file__).resolve().parents if (p / "pyproj
 #   PROJECT_ROOT / "tools" / "DataSet" / "FPC_Line4_Seg_coco"
 #   PROJECT_ROOT / "tools" / "DataSet" / "FPC_Line6_Seg_coco"
 #   PROJECT_ROOT / "tools" / "DataSet" / "FPC_QK_140_InSeg_coco"
-DATA_ROOT = PROJECT_ROOT / "tools" / "DataSet" / "L9Seg-data_coco1"
+DATA_ROOT = PROJECT_ROOT / "tools" / "datasets" / "L6_M10_yolo"
 
 # 2. 目标输出路径
 # 设置为 None 时，将自动基于 DATA_ROOT 目录名自动生成: <DATA_ROOT>_square
@@ -136,6 +140,12 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         default=None,
         help="预检模式，仅打印计划操作而不实际写入文件",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["auto", "coco", "yolo"],
+        default="auto",
+        help="数据集格式：auto（自动检测）、coco 或 yolo (默认: auto)",
     )
 
     args = parser.parse_args()
@@ -469,6 +479,178 @@ def render_comparison(
     buf.tofile(save_path)
 
 
+def detect_dataset_format(data_root: Path, requested_format: str = "auto") -> str:
+    """自动识别或校验数据集格式（coco / yolo）。"""
+    if requested_format in ("coco", "yolo"):
+        return requested_format
+    if (data_root / "images").is_dir() or (data_root / "data.yaml").is_file():
+        return "yolo"
+    return "coco"
+
+
+def _resolve_yolo_split_name(data_root: Path, split: str) -> str | None:
+    """兼容 val 与 valid 目录，返回实际存在的 YOLO 子集目录名。"""
+    candidates = ("val", "valid") if split in ("val", "valid") else (split,)
+    for cand in candidates:
+        if (data_root / "images" / cand).is_dir():
+            return cand
+    return None
+
+
+def _load_yolo_split(split: str, data_root: Path) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]] | None:
+    """加载单个 YOLO-seg 子集，将归一化多边形还原为像素坐标以复用正方形化核心算法。"""
+    actual_split = _resolve_yolo_split_name(data_root, split)
+    if actual_split is None:
+        return None
+
+    img_dir = data_root / "images" / actual_split
+    lbl_dir = data_root / "labels" / actual_split
+    img_files = sorted(
+        p for p in img_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in IMG_EXTS
+    )
+    if not img_files:
+        return None
+
+    images: List[Dict[str, Any]] = []
+    annotations: List[Dict[str, Any]] = []
+    ann_id = 1
+
+    for img_id, img_path in enumerate(img_files, start=1):
+        with Image.open(img_path) as im:
+            img_w, img_h = im.size
+
+        images.append(
+            {
+                "id": img_id,
+                "file_name": img_path.name,
+                "width": int(img_w),
+                "height": int(img_h),
+                "_src_path": img_path,
+            }
+        )
+
+        lbl_path = lbl_dir / f"{img_path.stem}.txt"
+        if not lbl_path.is_file():
+            continue
+
+        with open(lbl_path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 7:
+                continue
+            try:
+                cls_id = int(float(parts[0]))
+                coords = [float(v) for v in parts[1:]]
+            except ValueError:
+                continue
+            if len(coords) % 2 != 0:
+                coords = coords[:-1]
+            if len(coords) < 6:
+                continue
+
+            # 还原为像素坐标 [x1, y1, x2, y2, ...]
+            px_poly: List[float] = []
+            xs: List[float] = []
+            ys: List[float] = []
+            for i in range(0, len(coords), 2):
+                px = coords[i] * img_w
+                py = coords[i + 1] * img_h
+                px_poly.extend([px, py])
+                xs.append(px)
+                ys.append(py)
+
+            xmin, xmax = min(xs), max(xs)
+            ymin, ymax = min(ys), max(ys)
+            bbox = [float(xmin), float(ymin), float(max(1.0, xmax - xmin)), float(max(1.0, ymax - ymin))]
+            pts = np.array(px_poly, dtype=np.float32).reshape(-1, 2)
+            area = float(cv2.contourArea(pts))
+
+            annotations.append(
+                {
+                    "id": ann_id,
+                    "image_id": img_id,
+                    "category_id": cls_id,
+                    "segmentation": [px_poly],
+                    "bbox": bbox,
+                    "area": area,
+                    "iscrowd": 0,
+                }
+            )
+            ann_id += 1
+
+    return actual_split, images, annotations
+
+
+def _save_yolo_split(
+    actual_split: str,
+    out_root: Path,
+    images: List[Dict[str, Any]],
+    new_annotations: List[Dict[str, Any]],
+    copy_images: bool,
+) -> Path:
+    """将调整后的像素多边形重新归一化写回 YOLO labels/<split>/*.txt 并复制原图。"""
+    out_img_dir = out_root / "images" / actual_split
+    out_lbl_dir = out_root / "labels" / actual_split
+    out_img_dir.mkdir(parents=True, exist_ok=True)
+    out_lbl_dir.mkdir(parents=True, exist_ok=True)
+
+    img_id_to_anns: Dict[int, List[Dict[str, Any]]] = {}
+    for ann in new_annotations:
+        img_id_to_anns.setdefault(ann["image_id"], []).append(ann)
+
+    img_iter = tqdm(images, desc=f"写出 YOLO [{actual_split}]") if tqdm else images
+    for img_info in img_iter:
+        src_img: Path = img_info["_src_path"]
+        img_w = float(img_info["width"])
+        img_h = float(img_info["height"])
+
+        if copy_images:
+            dst_img = out_img_dir / src_img.name
+            if src_img.exists() and not dst_img.exists():
+                shutil.copy2(src_img, dst_img)
+
+        out_lines: List[str] = []
+        for ann in img_id_to_anns.get(img_info["id"], []):
+            cls_id = int(ann["category_id"])
+            seg = ann.get("segmentation", [])
+            if not seg:
+                continue
+            poly = seg[0]
+            if len(poly) < 6:
+                continue
+            norm_coords: List[str] = []
+            for i in range(0, len(poly), 2):
+                nx = max(0.0, min(1.0, float(poly[i]) / img_w))
+                ny = max(0.0, min(1.0, float(poly[i + 1]) / img_h))
+                norm_coords.append(f"{nx:.6f}")
+                norm_coords.append(f"{ny:.6f}")
+            out_lines.append(f"{cls_id} " + " ".join(norm_coords))
+
+        out_lbl = out_lbl_dir / f"{src_img.stem}.txt"
+        out_lbl.write_text("\n".join(out_lines) + ("\n" if out_lines else ""), encoding="utf-8")
+
+    return out_lbl_dir
+
+
+def _sync_yolo_data_yaml(data_root: Path, out_root: Path) -> None:
+    """复制并更新 YOLO data.yaml 中的 path 字段为输出根目录。"""
+    src_yaml = data_root / "data.yaml"
+    if not src_yaml.is_file():
+        src_yaml = data_root / "dataset.yaml"
+    if not src_yaml.is_file():
+        return
+
+    with open(src_yaml, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    cfg["path"] = out_root.as_posix()
+    out_yaml = out_root / "data.yaml"
+    out_yaml.write_text(yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    print(f"[+] 已同步 YOLO 配置文件: {out_yaml}")
+
+
 def process_split(
     split: str,
     data_root: Path,
@@ -477,26 +659,38 @@ def process_split(
     num_visualize: int,
     seed: int,
     dry_run: bool,
+    dataset_format: str = "coco",
 ) -> Dict[str, Any]:
     """
-    处理单个 split 数据集（train / valid / test）。
+    处理单个 split 数据集（支持 COCO 与 YOLO-seg 格式）。
     """
-    in_dir = data_root / split
-    out_dir = out_root / split
-    json_path = in_dir / "_annotations.coco.json"
+    if dataset_format == "yolo":
+        loaded = _load_yolo_split(split, data_root)
+        if loaded is None:
+            print(f"[-] 跳过 YOLO 子集 {split}: 未找到 images/{split}")
+            return {}
+        actual_split, images, annotations = loaded
+        in_dir = data_root / "images" / actual_split
+        categories, info, licenses = [], {}, {}
+    else:
+        actual_split = split
+        in_dir = data_root / split
+        json_path = in_dir / "_annotations.coco.json"
 
-    if not json_path.exists():
-        print(f"[-] 跳过子集 {split}: 未找到标注文件 {json_path}")
-        return {}
+        if not json_path.exists():
+            print(f"[-] 跳过子集 {split}: 未找到标注文件 {json_path}")
+            return {}
 
-    with open(json_path, "r", encoding="utf-8") as f:
-        coco_data = json.load(f)
+        with open(json_path, "r", encoding="utf-8") as f:
+            coco_data = json.load(f)
 
-    images = coco_data.get("images", [])
-    annotations = coco_data.get("annotations", [])
-    categories = coco_data.get("categories", [])
-    info = coco_data.get("info", {})
-    licenses = coco_data.get("licenses", [])
+        images = coco_data.get("images", [])
+        annotations = coco_data.get("annotations", [])
+        categories = coco_data.get("categories", [])
+        info = coco_data.get("info", {})
+        licenses = coco_data.get("licenses", [])
+
+    out_dir = out_root / actual_split
 
     img_id_to_img = {img["id"]: img for img in images}
     img_id_to_orig_anns: Dict[int, List[Dict[str, Any]]] = {}
@@ -584,31 +778,41 @@ def process_split(
         print(f"[Dry-run] 子集 {split} 预检完成，跳过实际写入。")
         return stats
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if dataset_format == "yolo":
+        out_lbl_dir = _save_yolo_split(
+            actual_split=actual_split,
+            out_root=out_root,
+            images=images,
+            new_annotations=new_annotations,
+            copy_images=copy_images,
+        )
+        print(f"[+] 已保存 YOLO 标注目录: {out_lbl_dir}")
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. 复制图片
-    if copy_images:
-        print(f"正在复制图像到目标目录: {out_dir}")
-        img_iter = tqdm(images, desc=f"复制图像 [{split}]") if tqdm else images
-        for img_info in img_iter:
-            file_name = img_info["file_name"]
-            src_img = in_dir / file_name
-            dst_img = out_dir / file_name
-            if src_img.exists() and not dst_img.exists():
-                shutil.copy2(src_img, dst_img)
+        # 1. 复制图片
+        if copy_images:
+            print(f"正在复制图像到目标目录: {out_dir}")
+            img_iter = tqdm(images, desc=f"复制图像 [{split}]") if tqdm else images
+            for img_info in img_iter:
+                file_name = img_info["file_name"]
+                src_img = in_dir / file_name
+                dst_img = out_dir / file_name
+                if src_img.exists() and not dst_img.exists():
+                    shutil.copy2(src_img, dst_img)
 
-    # 2. 写入新的 COCO JSON 标注文件
-    new_coco_data = {
-        "info": info,
-        "licenses": licenses,
-        "categories": categories,
-        "images": images,
-        "annotations": new_annotations,
-    }
-    out_json_path = out_dir / "_annotations.coco.json"
-    with open(out_json_path, "w", encoding="utf-8") as f:
-        json.dump(new_coco_data, f, ensure_ascii=False, indent=2)
-    print(f"[+] 已保存新标注文件: {out_json_path}")
+        # 2. 写入新的 COCO JSON 标注文件
+        new_coco_data = {
+            "info": info,
+            "licenses": licenses,
+            "categories": categories,
+            "images": images,
+            "annotations": new_annotations,
+        }
+        out_json_path = out_dir / "_annotations.coco.json"
+        with open(out_json_path, "w", encoding="utf-8") as f:
+            json.dump(new_coco_data, f, ensure_ascii=False, indent=2)
+        print(f"[+] 已保存新标注文件: {out_json_path}")
 
     # 3. 抽样生成对比可视化（按朝向多样性分层随机抽样）
     if num_visualize != 0 and annotations:
@@ -711,7 +915,9 @@ def print_summary(all_stats: List[Dict[str, Any]]) -> None:
 
 def main() -> None:
     args = parse_args()
-    print(">>> 启动 COCO 标注框四向卡尺正方形化与多截少补工具")
+    dataset_format = detect_dataset_format(args.data_root, args.format)
+    print(">>> 启动标注框四向卡尺正方形化与多截少补工具")
+    print(f"数据集格式: {dataset_format.upper()}")
     print(f"输入路径: {args.data_root}")
     print(f"输出路径: {args.out_root}")
     print(f"处理子集: {args.splits}")
@@ -729,7 +935,15 @@ def main() -> None:
         raise FileNotFoundError(f"输入数据集根目录不存在: {args.data_root}")
 
     all_stats: List[Dict[str, Any]] = []
+    seen_yolo_splits: set[str] = set()
     for split in args.splits:
+        if dataset_format == "yolo":
+            actual_split = _resolve_yolo_split_name(args.data_root, split)
+            if actual_split is not None and actual_split in seen_yolo_splits:
+                continue
+            if actual_split is not None:
+                seen_yolo_splits.add(actual_split)
+
         stats = process_split(
             split=split,
             data_root=args.data_root,
@@ -738,9 +952,13 @@ def main() -> None:
             num_visualize=args.num_visualize,
             seed=args.seed,
             dry_run=args.dry_run,
+            dataset_format=dataset_format,
         )
         if stats:
             all_stats.append(stats)
+
+    if dataset_format == "yolo" and not args.dry_run and all_stats:
+        _sync_yolo_data_yaml(args.data_root, args.out_root)
 
     print_summary(all_stats)
     print("\n[✔] 四向卡尺正方形化与多截少补数据处理全部完成！")

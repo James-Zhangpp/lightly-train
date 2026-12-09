@@ -35,12 +35,12 @@ import numpy as np
 # 默认路径配置（与训练和导出脚本保持完全一致）
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = next((p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists() or (p / ".git").exists()), Path(__file__).resolve().parents[3])
-DEFAULT_EXPERIMENT = PROJECT_ROOT / "out" / "NP_BZ_vitb16_v2"
+DEFAULT_EXPERIMENT = PROJECT_ROOT / "out" / "L14_AD60_yolo_eomt_vitb16"
 DEFAULT_ONNX = DEFAULT_EXPERIMENT / "exported_models" / "model_l8_fpc_nhwc.onnx"
 DEFAULT_META = DEFAULT_EXPERIMENT / "exported_models" / "export_meta.json"
 
 # 默认数据集验证集路径
-DEFAULT_IMAGE_DIR = r"C:\Users\ASUS\Desktop\NP-LOCAL\分类文件夹\6-有镍片没焊接过且能找到左右两条镍片边缘-OK\crop"
+DEFAULT_IMAGE_DIR = r"C:\Users\ASUS\Desktop\Line6\原图L6"
 DEFAULT_OUT_DIR = DEFAULT_EXPERIMENT / "infer_results"
 
 # ===========================================================================

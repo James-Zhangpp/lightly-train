@@ -59,8 +59,8 @@ except ImportError:
 
 # 默认基础路径解析
 SCRIPT_DIR = next((p for p in Path(__file__).resolve().parents if p.name == "tools"), Path(__file__).resolve().parents[1])
-DEFAULT_INPUT_DIR = SCRIPT_DIR / "datasets" / "L14_AD60"
-DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "datasets" / "L14_AD60_yolo"
+DEFAULT_INPUT_DIR = SCRIPT_DIR / "datasets" / "L6_M10_Data"
+DEFAULT_OUTPUT_DIR = SCRIPT_DIR / "datasets" / "L6_M10_yolo"
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 BACKGROUND_GROUP_KEY = "__background__"
 

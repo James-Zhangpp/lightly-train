@@ -32,7 +32,7 @@ import torch.nn as nn
 # 路径与默认参数
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = next((p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists() or (p / ".git").exists()), Path(__file__).resolve().parents[3])
-DEFAULT_EXPERIMENT = PROJECT_ROOT / "out" / "NP_BZ_vitb16_v2"
+DEFAULT_EXPERIMENT = PROJECT_ROOT / "out" / "L14_AD60_yolo_eomt_vitb16"
 DEFAULT_CHECKPOINT = DEFAULT_EXPERIMENT / "exported_models" / "exported_best.pt"
 META_FILENAME = "export_meta.json"
 
