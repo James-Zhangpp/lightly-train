@@ -1,0 +1,15 @@
+# 模式 1：两阶段离线空间蒸馏 (LightlyTrain distillationv3 -> Ultralytics YOLO26-Seg 微调)
+base_config: "base.yaml"
+mode_name: "mode1_offline_distill"
+description: "Stage1 DINOv3 离线空间密集蒸馏 YOLO26 骨干 + Stage2 全分辨率掩膜有监督微调"
+
+offline_distill:
+  method: "distillationv3"      # 同时对齐全局 CLS 与 32x32 局部空间特征图
+  epochs: 80
+  batch_size: 16
+  grad_accum: 1
+  precision: "bf16-mixed"
+  loss_local_weight: 1.0
+  # 可追加额外的无标注产线图像目录列表（默认仅使用训练集 images/train，严格防验证集泄漏）
+  extra_unlabeled_dirs: []
+

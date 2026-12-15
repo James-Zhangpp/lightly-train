@@ -1,0 +1,27 @@
+# 模式 3：混合双阶段蒸馏 (离线预蒸馏初始化骨干 + 在线退火特征约束微调)
+base_config: "base.yaml"
+mode_name: "mode3_hybrid_distill"
+description: "Stage1 离线预蒸馏 + Stage2 在线 DINOv3 防遗忘联合微调（纯 YOLO26 推理精度上限）"
+
+train:
+  lr0: 0.00035                  # 骨干已经过 DINOv3 预蒸馏初始化，采用更温和的微调学习率
+  epochs: 120
+
+offline_distill:
+  method: "distillationv3"
+  epochs: 60
+  batch_size: 16
+  grad_accum: 1
+  precision: "bf16-mixed"
+  loss_local_weight: 1.0
+  extra_unlabeled_dirs: []
+
+online_distill:
+  tap_layers: [6, 10, 19]
+  tap_weights: [0.45, 0.20, 0.35]
+  lambda_cos: 0.45
+  lambda_affinity: 0.20
+  anneal_schedule: "cosine"
+  anneal_end_ratio: 0.10
+  projector_lr_mult: 2.0
+

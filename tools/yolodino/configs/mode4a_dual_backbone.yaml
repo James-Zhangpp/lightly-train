@@ -1,0 +1,16 @@
+# 模式 4A：双骨干门控特征融合网络 (YOLO26 CNN 高频主干 + 冻结 DINOv3 语义主干 -> Gated P4/P5 融合)
+base_config: "base.yaml"
+mode_name: "mode4a_dual_backbone"
+description: "端到端双骨干门控特征融合（CNN 高频边缘 + DINOv3 全局抗反光语义）"
+
+train:
+  batch: 6                      # 适配 12GB 显存双骨干同驻 + 全分辨率 mask_ratio=1
+  epochs: 120
+  lr0: 0.00045
+
+dual_backbone:
+  dino_layers: [5, 11]          # 抽取 DINOv3 中层几何(第6层)与深层语义(第12层)拼接融合
+  inject_layers: [6, 10]        # 注入 YOLO26 层 [6](P4, 32x32) 与 层 [10](P5, 16x16)
+  gate_init: 0.0                # 零初始化 tanh 门控：起点 100% 等价原预训练 YOLO26，平稳收敛
+  adapter_lr_mult: 2.5
+

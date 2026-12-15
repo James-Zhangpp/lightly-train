@@ -1,0 +1,22 @@
+# 模式 4C：粗细两级串联级联 (Stage1 YOLO26 全图定位裁剪 -> Stage2 DINOv3-EoMT 局部超清分割)
+base_config: "base.yaml"
+mode_name: "mode4c_cascade_roi"
+description: "两级粗细串联级联：Stage1 YOLO26 快速框定位 + Stage2 DINOv3-EoMT 局部放大超清掩膜分割"
+
+train:
+  epochs: 100                   # Stage 1 全局定位模型训练轮数
+  batch: 8
+
+cascade:
+  roi_pad_ratio: 0.30           # 围绕目标外接框四周各外扩 30% 上下文构建局部正方形高清 ROI
+  roi_size: 512                 # 局部 ROI 放大至 512x512（等效将 133px 目标局部放大近 3~4 倍）
+  min_roi_box_px: 32            # 最小裁剪边长保护
+  stage1_conf: 0.35             # 级联推理时 Stage1 候选框置信度阈值
+  stage2_eomt_model: "dinov3/vitb16-eomt-inst-coco"
+  stage2_epochs: 35
+  stage2_batch_size: 4
+  stage2_grad_accum: 2
+  stage2_lr: 0.00008
+  stage2_num_queries: 10
+  stage2_mask_threshold: 0.60
+

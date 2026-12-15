@@ -1,0 +1,8 @@
+# L6_M10_yolo_square 实例分割数据集配置
+# 注意：config_loader 会在运行时按项目根目录动态校验并解析相对路径，杜绝跨机器盘符失效
+path: tools/datasets/L6_M10_yolo_square
+train: images/train
+val: images/val
+names:
+  0: FPC
+

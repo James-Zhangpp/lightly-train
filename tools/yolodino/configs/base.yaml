@@ -1,0 +1,53 @@
+# YOLODINO 公共底座配置 (所有 mode*.yaml 通过 base_config 继承本文件)
+experiment_root: "out/yolodino"
+dataset_yaml: "tools/yolodino/configs/dataset_l6_m10_square.yaml"
+seed: 42
+device: "0"
+workers: 4
+
+models:
+  # DINOv3 教师/语义主干 (本地已缓存 dinov3/vitb16, 768维, patch=16 -> 512输入下 32x32 特征图)
+  dino_teacher: "dinov3/vitb16"
+  dino_weights: null
+  # YOLO26 分割学生/检测头 (中量级高精度档位，若本地无 .pt 会由 Ultralytics 自动下载，或回退 .yaml)
+  yolo_student: "yolo26m-seg.pt"
+  yolo_arch_yaml: "yolo26m-seg-p2.yaml"
+
+train:
+  imgsz: 512
+  epochs: 120
+  batch: 8
+  patience: 35
+  optimizer: "AdamW"
+  lr0: 0.0005
+  lrf: 0.05
+  weight_decay: 0.01
+  cos_lr: true
+  warmup_epochs: 5.0
+  amp: true
+  # 工业高精度边缘分割核心参数
+  mask_ratio: 1          # 1:1 全分辨率(512x512)掩膜原型回归，消除默认4倍下采样边缘锯齿
+  overlap_mask: false    # 独立回归每个实例完整掩膜，边缘更精细
+  retina_masks: true     # 验证与推理阶段输出原图高保真掩膜
+  close_mosaic: 25       # 最后 25 轮关闭 Mosaic，让掩膜边界贴合真实单图几何分布
+  # 工业稳健数据增强
+  mosaic: 0.8
+  fliplr: 0.5
+  flipud: 0.5
+  degrees: 10.0
+  scale: 0.25
+  hsv_h: 0.015
+  hsv_s: 0.4
+  hsv_v: 0.3
+
+eval:
+  conf_threshold: 0.35
+  iou_threshold: 0.5
+  mask_threshold: 0.5
+  max_vis_samples: 16
+
+export:
+  opset: 17
+  top_k_queries: 30
+  mask_binarize_threshold: 0.5
+

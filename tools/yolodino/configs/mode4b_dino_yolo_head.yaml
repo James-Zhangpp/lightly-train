@@ -1,0 +1,15 @@
+# 模式 4B：DINOv3 多层特征金字塔主干 + YOLO26 PAN-FPN Neck & Segment26 头
+base_config: "base.yaml"
+mode_name: "mode4b_dino_yolo_head"
+description: "冻结 DINOv3 第 3/6/9/12 层构建多尺度金字塔，直接驱动预训练 YOLO26 Neck 与分割头"
+
+train:
+  batch: 6
+  epochs: 130
+  lr0: 0.0006
+
+dino_pyramid:
+  block_indices: [2, 5, 8, 11]  # 对应 ViT-B 12 层中的第 3, 6, 9, 12 层 (全 32x32 空间分辨率)
+  freeze_dino: true             # 192 张小样本下冻结 DINOv3 严防过拟合，仅训练 FPN 适配器 + Neck + Head
+  use_stem_highfreq: true       # 融合轻量 3x3 卷积高频边缘补偿支路到 P3(64x64)，提升亚像素边缘锐度
+

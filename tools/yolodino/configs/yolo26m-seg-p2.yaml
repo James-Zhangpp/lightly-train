@@ -1,0 +1,55 @@
+# Ultralytics YOLO26m-seg with P2/4 - P5/32 outputs (支持 4x4 像素级微缺陷分割测试)
+# 注意：文件名中的 'm' 会触发 Ultralytics 自动应用 m 档位缩放 [0.50, 1.00, 512]
+# 使用方式（不修改默认 base.yaml）：
+#   --set models.yolo_arch_yaml=tools/yolodino/configs/yolo26m-seg-p2.yaml
+
+nc: 80
+end2end: True
+reg_max: 1
+scales:
+  n: [0.50, 0.25, 1024]
+  s: [0.50, 0.50, 1024]
+  m: [0.50, 1.00, 512]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.50, 512]
+
+backbone:
+  - [-1, 1, Conv, [64, 3, 2]]         # 0-P1/2  (256x256)
+  - [-1, 1, Conv, [128, 3, 2]]        # 1-P2/4  (128x128)
+  - [-1, 2, C3k2, [256, False, 0.25]] # 2-P2/4
+  - [-1, 1, Conv, [256, 3, 2]]        # 3-P3/8  (64x64)
+  - [-1, 2, C3k2, [512, False, 0.25]] # 4-P3/8
+  - [-1, 1, Conv, [512, 3, 2]]        # 5-P4/16 (32x32)
+  - [-1, 2, C3k2, [512, True]]        # 6-P4/16
+  - [-1, 1, Conv, [1024, 3, 2]]       # 7-P5/32 (16x16)
+  - [-1, 2, C3k2, [1024, True]]       # 8-P5/32
+  - [-1, 1, SPPF, [1024, 5, 3, True]] # 9
+  - [-1, 2, C2PSA, [1024]]            # 10-P5/32
+
+head:
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [[-1, 6], 1, Concat, [1]]         # 12: cat backbone P4
+  - [-1, 2, C3k2, [512, True]]        # 13
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [[-1, 4], 1, Concat, [1]]         # 15: cat backbone P3
+  - [-1, 2, C3k2, [256, True]]        # 16
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [[-1, 2], 1, Concat, [1]]         # 18: cat backbone P2
+  - [-1, 2, C3k2, [128, True]]        # 19 (P2/4-xsmall: 128x128, 4x4 像素网格)
+
+  - [-1, 1, Conv, [128, 3, 2]]
+  - [[-1, 16], 1, Concat, [1]]        # 21: cat head P3
+  - [-1, 2, C3k2, [256, True]]        # 22 (P3/8-small: 64x64)
+
+  - [-1, 1, Conv, [256, 3, 2]]
+  - [[-1, 13], 1, Concat, [1]]        # 24: cat head P4
+  - [-1, 2, C3k2, [512, True]]        # 25 (P4/16-medium: 32x32)
+
+  - [-1, 1, Conv, [512, 3, 2]]
+  - [[-1, 10], 1, Concat, [1]]        # 27: cat head P5
+  - [-1, 1, C3k2, [1024, True, 0.5, True]] # 28 (P5/32-large: 16x16)
+
+  - [[19, 22, 25, 28], 1, Segment26, [nc, 32, 256]] # 29: Segment26(P2, P3, P4, P5)
+

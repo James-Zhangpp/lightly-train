@@ -1,0 +1,15 @@
+# 模式 2：在线多尺度特征联合蒸馏 (训练期同步回传 YOLO 分割损失 + DINOv3 空间特征对齐损失)
+base_config: "base.yaml"
+mode_name: "mode2_online_distill"
+description: "在线多尺度联合蒸馏微调（小样本防遗忘，推理导出 100% 纯原生 YOLO26 单模型）"
+
+online_distill:
+  # 挂载 YOLO26 的层索引: [6]=Backbone P4(32x32), [10]=Backbone P5(16x16), [19]=Neck P4(32x32)
+  tap_layers: [6, 10, 19]
+  tap_weights: [0.45, 0.20, 0.35]
+  lambda_cos: 0.60              # 逐位置余弦方向对齐损失权重
+  lambda_affinity: 0.25         # 32x32 空间自相似关系矩阵 (Gram/Affinity) 损失权重
+  anneal_schedule: "cosine"     # 前期强语义引导，后期余弦退火让分割头专注像素边界
+  anneal_end_ratio: 0.15        # 末期保留 15% 蒸馏正则防过拟合
+  projector_lr_mult: 2.0        # 1x1 投影对齐头学习率倍率
+
